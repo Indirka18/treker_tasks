@@ -13,6 +13,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.time.Duration;
+import java.time.LocalDateTime;
 
 public class FileBackedTaskManager extends InMemoryTaskManager {
     private File file;
@@ -35,13 +37,17 @@ public class FileBackedTaskManager extends InMemoryTaskManager {
             type = TaskType.TASK;
         }
 
+        String start = task.getStartTime() == null ? "" : task.getStartTime().toString();
+        String dur = task.getDuration() == null ? "" : String.valueOf(task.getDuration().toMinutes());
+
         return task.getId() + "," + type + "," + task.getName() + "," + 
-               task.getStatus() + "," + task.getDetails() + "," + idEpic + "\n";
+               task.getStatus() + "," + task.getDetails() + "," +
+               start + "," + dur + "," + idEpic + "\n";
     }
 
     // Создает задачу из строки CSV
     public Task fromString(String value) {
-        String[] mas = value.split(",");
+        String[] mas = value.split(",", -1);
         
         int id = Integer.parseInt(mas[0]);
         String type = mas[1];
@@ -49,13 +55,16 @@ public class FileBackedTaskManager extends InMemoryTaskManager {
         TaskStatus status = TaskStatus.valueOf(mas[3]);
         String details = mas[4];
 
+        LocalDateTime start = mas[5].isEmpty() ? null : LocalDateTime.parse(mas[5]); 
+        Duration dur = mas[6].isEmpty() ? null : Duration.ofMinutes(Long.parseLong(mas[6]));
+
         if (type.equals("TASK")) {
-            Task task = new Task(name, details, status);
+            Task task = new Task(name, details, status, dur, start);
             task.setId(id);
             return task;
         } else if (type.equals("SUBTASK")) {
-            int epicId = Integer.parseInt(mas[5]);
-            Subtask subtask = new Subtask(name, details, status, epicId);
+            int epicId = Integer.parseInt(mas[7]);
+            Subtask subtask = new Subtask(name, details, status, epicId, dur, start);
             subtask.setId(id);
             return subtask;
         } else {
@@ -68,7 +77,7 @@ public class FileBackedTaskManager extends InMemoryTaskManager {
 
     public void save() {
         try {
-            StringBuilder st = new StringBuilder("id,type,name,status,description,epic\n");
+            StringBuilder st = new StringBuilder("id,type,name,status,description,startTime,duration,epic\n");
 
             List<Task> tasks = getListTask();
             for (Task task : tasks) {
@@ -152,12 +161,31 @@ public class FileBackedTaskManager extends InMemoryTaskManager {
         save();
     }
 
+    @Override
+    public void deleteAllTasks() {
+        super.deleteAllTasks();
+        save();
+    }
+
+    @Override
+    public void deleteAllEpics() {
+        super.deleteAllEpics();
+        save();
+    }
+
+    @Override
+    public void deleteAllSubtasks() {
+        super.deleteAllSubtasks();
+        save();
+    }
+
     // Восстановление из файла
     public static FileBackedTaskManager loadFromFile(File file) {
         FileBackedTaskManager manager = new FileBackedTaskManager(file);
         try {
             List<String> lines = Files.readAllLines(file.toPath(), StandardCharsets.UTF_8);
             boolean isHistory = false;
+            int maxId = 0;
             
             for (int i = 1; i < lines.size(); i++) {
                 String line = lines.get(i);
@@ -173,14 +201,18 @@ public class FileBackedTaskManager extends InMemoryTaskManager {
                     for (String idStr : ids) {
                         if (!idStr.isEmpty()) {
                             int id = Integer.parseInt(idStr);
-                            Task t = manager.getTaskById(id);
-                            if (t == null) t = manager.getEpicById(id);
-                            if (t == null) t = manager.getSubtaskById(id);
+                            Task t = manager.tasks.get(id);
+                            if (t == null) t = manager.epics.get(id);
+                            if (t == null) t = manager.subtasks.get(id);
+                            if (t != null) manager.historyManager.add(t);
                         }
                     }
                 } else {
                     // Восстановление задач
                     Task task = manager.fromString(line);
+                    if (task.getId() > maxId) { 
+                        maxId = task.getId();
+                    }
                     if (task instanceof Subtask) {
                         manager.subtasks.put(task.getId(), (Subtask) task);
                     } else if (task instanceof Epic) {
@@ -190,6 +222,29 @@ public class FileBackedTaskManager extends InMemoryTaskManager {
                     }
                 }
             }
+
+            // Восстанавливаем связи эпик - подзадача
+            for (Subtask s : manager.subtasks.values()) {
+                Epic epic = manager.epics.get(s.getIdEpic());
+                if (epic != null) {
+                    epic.addIdSubtask(s.getId());
+                }
+            }
+
+            // Пересчитываем статусы и время для эпиков
+            for (Epic epic : manager.epics.values()) {
+                manager.updateEpicStatus(epic);
+                manager.updateEpicTime(epic);
+            }
+
+            // Восстанавливаем счетчик генерации ID
+            manager.countId = maxId + 1;
+
+            // Восстанавливаем коллекцию для приоритетов
+            manager.poPrioritetu.addAll(manager.tasks.values());
+            manager.poPrioritetu.addAll(manager.subtasks.values());
+
+
         } catch (IOException e) {
             throw new ManagerSaveException("Ошибка при чтении файла", e);
         }
