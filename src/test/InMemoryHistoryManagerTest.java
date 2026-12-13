@@ -40,10 +40,11 @@ public class InMemoryHistoryManagerTest {
     @Test
     void shouldNotDuplicateTasks() {
         historyManager.add(task1);
+        historyManager.add(task2);
         historyManager.add(task1);
         
         List<Task> history = historyManager.getHistory();
-        assertEquals(1, history.size());
+        assertEquals(2, history.size());
     }
 
     @Test
